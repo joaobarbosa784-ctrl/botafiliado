@@ -14,7 +14,7 @@ RUN npm ci || npm install
 
 COPY . .
 
-RUN npm run build && mkdir -p /app/applet/data
+RUN NODE_OPTIONS="--max-old-space-size=768" npm run build && mkdir -p /app/applet/data
 
 ENV NODE_ENV=production
 ENV PORT=3000

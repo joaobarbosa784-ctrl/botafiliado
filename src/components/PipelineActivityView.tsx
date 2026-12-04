@@ -14,7 +14,7 @@ interface PipelineActivityViewProps {
   busy: boolean;
   onSimulateMessage: (payload: { text: string; hasMedia: boolean }) => void;
   onClearHistory: () => void;
-  onReprocessOffers?: () => void;
+  onReprocessOffers?: (messageIds?: string[]) => void;
 }
 
 type ActivityFilter = 'all' | 'published' | 'rejected' | 'blocked_or_dup';
@@ -70,6 +70,7 @@ export function PipelineActivityView({
   const [filter, setFilter] = useState<ActivityFilter>('all');
   const [customText, setCustomText] = useState(SIMULATION_PRESETS[0]!.text);
   const [hasMedia, setHasMedia] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const visibleItems = useMemo(() => {
     return activity.filter((item) => {
@@ -85,6 +86,58 @@ export function PipelineActivityView({
       return true;
     });
   }, [activity, filter]);
+
+  const activeMessageIdSet = useMemo(
+    () => new Set(activity.map((item) => item.messageId)),
+    [activity],
+  );
+
+  const selectedActiveIds = useMemo(
+    () => selectedIds.filter((id) => activeMessageIdSet.has(id)),
+    [selectedIds, activeMessageIdSet],
+  );
+
+  const visibleIds = useMemo(
+    () => visibleItems.map((item) => item.messageId),
+    [visibleItems],
+  );
+
+  const selectedVisibleCount = useMemo(
+    () => visibleIds.filter((id) => selectedActiveIds.includes(id)).length,
+    [visibleIds, selectedActiveIds],
+  );
+
+  const allVisibleSelected =
+    visibleIds.length > 0 && selectedVisibleCount === visibleIds.length;
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+      return;
+    }
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+  };
+
+  const toggleSelectOne = (messageId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(messageId)
+        ? prev.filter((id) => id !== messageId)
+        : [...prev, messageId],
+    );
+  };
+
+  const handleReprocessSelected = () => {
+    if (!onReprocessOffers || selectedActiveIds.length === 0) return;
+    onReprocessOffers(selectedActiveIds);
+    setSelectedIds([]);
+  };
+
+  const handleReprocessSingle = (messageId: string) => {
+    if (!onReprocessOffers) return;
+    onReprocessOffers([messageId]);
+    setSelectedIds((prev) => prev.filter((id) => id !== messageId));
+  };
 
   const handleSimulateSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -197,7 +250,7 @@ export function PipelineActivityView({
             <div
               role="group"
               aria-label="Filtrar histórico do pipeline"
-              className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+              className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full"
             >
               {(
                 [
@@ -224,17 +277,34 @@ export function PipelineActivityView({
 
             {activity.length > 0 && (
               <>
+                {onReprocessOffers && selectedActiveIds.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="reprocess-selected-button"
+                    disabled={busy || !hasSourceAndTarget}
+                    onClick={handleReprocessSelected}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[38px]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    {selectedActiveIds.length === 1
+                      ? 'Reprocessar Selecionada (1)'
+                      : `Reprocessar Selecionadas (${selectedActiveIds.length})`}
+                  </button>
+                )}
+
                 {onReprocessOffers && (
                   <button
                     type="button"
+                    data-testid="reprocess-all-button"
                     disabled={busy || !hasSourceAndTarget}
-                    onClick={onReprocessOffers}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[38px]"
+                    onClick={() => onReprocessOffers()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[38px]"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Reprocessar Ofertas
+                    <RefreshCw className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                    Reprocessar Todas
                   </button>
                 )}
+
                 <button
                   type="button"
                   disabled={busy}
@@ -263,6 +333,15 @@ export function PipelineActivityView({
             <table className="w-full border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
+                  <th scope="col" className="w-10 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      aria-label="Selecionar todas as ofertas visíveis"
+                      className="h-4 w-4 accent-emerald-600 rounded cursor-pointer"
+                    />
+                  </th>
                   <th scope="col" className="px-3.5 py-3 font-semibold whitespace-nowrap">
                     Horário
                   </th>
@@ -278,6 +357,11 @@ export function PipelineActivityView({
                   <th scope="col" className="px-3.5 py-3 font-semibold whitespace-nowrap">
                     Publicação
                   </th>
+                  {onReprocessOffers && (
+                    <th scope="col" className="px-3.5 py-3 font-semibold whitespace-nowrap text-right">
+                      Ação
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 bg-white">
@@ -286,9 +370,28 @@ export function PipelineActivityView({
                   const pubMeta = item.publicationStatus
                     ? PUBLICATION_LABELS[item.publicationStatus]
                     : null;
+                  const isSelected = selectedActiveIds.includes(item.messageId);
+                  const rowTitle = item.productTitle || item.messageId;
 
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
+                    <tr
+                      key={item.id}
+                      data-testid={`activity-row-${item.messageId}`}
+                      className={
+                        isSelected
+                          ? 'bg-emerald-50/55 hover:bg-emerald-50/80'
+                          : 'hover:bg-slate-50/70'
+                      }
+                    >
+                      <td className="w-10 px-3 py-3 text-center align-top">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectOne(item.messageId)}
+                          aria-label={`Selecionar oferta ${rowTitle}`}
+                          className="h-4 w-4 accent-emerald-600 rounded cursor-pointer mt-0.5"
+                        />
+                      </td>
                       <td className="px-3.5 py-3 font-mono tabular-nums text-slate-500 whitespace-nowrap align-top">
                         {new Date(item.createdAt).toLocaleTimeString('pt-BR')}
                       </td>
@@ -343,6 +446,20 @@ export function PipelineActivityView({
                           <span className="text-slate-400">Não enfileirada</span>
                         )}
                       </td>
+                      {onReprocessOffers && (
+                        <td className="px-3.5 py-3 align-top whitespace-nowrap text-right">
+                          <button
+                            type="button"
+                            disabled={busy || !hasSourceAndTarget}
+                            onClick={() => handleReprocessSingle(item.messageId)}
+                            aria-label={`Reprocessar oferta ${rowTitle}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 transition-colors"
+                          >
+                            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                            Reprocessar
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

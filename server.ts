@@ -753,12 +753,32 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/whatsapp/mirror/reprocess', async (req, res) => {
+    const parsed = z
+      .object({
+        forceAllAccepted: z.boolean().optional(),
+        messageIds: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+        skipDuplicateCheck: z.boolean().optional(),
+      })
+      .safeParse(req.body ?? {});
+
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Parâmetros inválidos para reprocessamento.',
+        ...buildPayload(),
+      });
+      return;
+    }
+
     try {
-      const forceAll = req.body?.forceAllAccepted !== false;
-      const messageIds = Array.isArray(req.body?.messageIds) ? req.body.messageIds : undefined;
+      const messageIds =
+        parsed.data.messageIds && parsed.data.messageIds.length > 0
+          ? parsed.data.messageIds
+          : undefined;
+      const forceAll = messageIds ? false : parsed.data.forceAllAccepted !== false;
       const summary = await whatsapp.reprocessMissedMessages({
         forceAllAccepted: forceAll,
         messageIds,
+        skipDuplicateCheck: parsed.data.skipDuplicateCheck,
       });
       res.json({
         ...buildPayload(),

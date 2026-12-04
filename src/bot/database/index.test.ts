@@ -148,6 +148,16 @@ test('BotDatabase persiste bot_desired_active e lista ofertas aceitas para repro
       createdAt: new Date().toISOString(),
     });
 
+    const selected = db.listProcessedMessagesByMessageIds([
+      'msg-accepted-1',
+      'msg-rejected-2',
+      'non-existent',
+    ]);
+    assert.deepEqual(
+      selected.map((item) => item.messageId),
+      ['msg-accepted-1', 'msg-rejected-2'],
+    );
+
     const accepted = db.listAcceptedProcessedMessages();
     assert.equal(accepted.length, 1);
     assert.equal(accepted[0]?.messageId, 'msg-accepted-1');

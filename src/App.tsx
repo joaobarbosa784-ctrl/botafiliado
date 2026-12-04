@@ -800,11 +800,18 @@ export default function App() {
               onClearHistory={() =>
                 void runAction('/api/whatsapp/mirror/clear-history', 'POST')
               }
-              onReprocessOffers={() =>
+              onReprocessOffers={(messageIds) => {
+                if (messageIds && messageIds.length > 0) {
+                  void runAction('/api/whatsapp/mirror/reprocess', 'POST', {
+                    messageIds,
+                    skipDuplicateCheck: true,
+                  });
+                  return;
+                }
                 void runAction('/api/whatsapp/mirror/reprocess', 'POST', {
                   forceAllAccepted: true,
-                })
-              }
+                });
+              }}
             />
           )}
 

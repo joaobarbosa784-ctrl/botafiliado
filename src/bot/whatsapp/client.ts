@@ -1123,13 +1123,20 @@ export class WhatsAppConnectionService {
       let errDetail: string | null = null;
       let senderInfo: string | null = null;
       let messageTypeInfo: string | null = null;
-      let isSessionRecordError = false;
       let hasStreamErrorNode = false;
       const sanitizedArgs: unknown[] = [];
 
+      // Collect literal string message arguments first so long nested err.message values
+      // never truncate Baileys' own message label (e.g. "failed to decrypt message").
+      const stringParts: string[] = [];
+      for (const arg of args) {
+        if (typeof arg === 'string' && arg.trim()) {
+          stringParts.push(arg.trim());
+        }
+      }
+
       for (const arg of args) {
         if (typeof arg === 'string') {
-          textMsg = textMsg ? `${textMsg} ${arg}` : arg;
           sanitizedArgs.push(arg);
           continue;
         }
@@ -1160,9 +1167,6 @@ export class WhatsAppConnectionService {
           if (!messageTypeInfo && typeof obj.messageType === 'string' && obj.messageType.trim()) {
             messageTypeInfo = obj.messageType.trim();
           }
-          if (obj.isSessionRecordError === true) {
-            isSessionRecordError = true;
-          }
 
           if (obj.fullErrorNode?.tag === 'stream:error') {
             hasStreamErrorNode = true;
@@ -1190,25 +1194,32 @@ export class WhatsAppConnectionService {
             streamCode = String(obj.reasonNode.attrs.code);
           }
 
-          if (!textMsg) {
+          if (stringParts.length === 0 && !textMsg) {
             if (typeof obj.msg === 'string') textMsg = obj.msg;
             else if (errDetail) textMsg = errDetail;
             else if (typeof obj.message === 'string') textMsg = obj.message;
           }
 
-          // Strip bulky fullErrorNode / reasonNode XML trees and raw non-enumerable Error objects
-          // so Pino never prints `fullErrorNode: ...` or `error: {}`
-          if ('fullErrorNode' in obj || 'reasonNode' in obj || 'error' in obj || 'err' in obj) {
+          // Strip bulky XML trees, raw Error objects, and error-named booleans
+          // so Pino never prints `fullErrorNode`, `error: {}`, or `isSessionRecordError: false`.
+          if (
+            'fullErrorNode' in obj ||
+            'reasonNode' in obj ||
+            'error' in obj ||
+            'err' in obj ||
+            'isSessionRecordError' in obj
+          ) {
             const rest = { ...obj };
             delete rest.fullErrorNode;
             delete rest.reasonNode;
+            delete rest.isSessionRecordError;
             if ('error' in rest) {
               delete rest.error;
-              if (errDetail) rest.errorDetail = errDetail;
+              if (errDetail) rest.reason = errDetail;
             }
             if ('err' in rest) {
               delete rest.err;
-              if (errDetail) rest.errorDetail = errDetail;
+              if (errDetail) rest.reason = errDetail;
             }
             if (streamCode) rest.streamCode = streamCode;
             if (reasonTag) rest.reasonTag = reasonTag;
@@ -1221,8 +1232,9 @@ export class WhatsAppConnectionService {
         }
       }
 
-      const trimmedText = textMsg.trim().slice(0, 240);
-      const lowerText = trimmedText.toLowerCase();
+      const fullRawText = (stringParts.length > 0 ? stringParts.join(' ') : textMsg).trim();
+      const trimmedText = fullRawText.slice(0, 240);
+      const lowerText = fullRawText.toLowerCase();
       const isStreamErrorEvent =
         hasStreamErrorNode ||
         lowerText.includes('stream errored out') ||
@@ -1248,7 +1260,6 @@ export class WhatsAppConnectionService {
         errDetail,
         senderInfo,
         messageTypeInfo,
-        isSessionRecordError,
         isStreamErrorEvent,
         isSignalDecryptRetryEvent,
         isRecoverableTransportError,
@@ -1304,26 +1315,19 @@ export class WhatsAppConnectionService {
               if (ctx.isSignalDecryptRetryEvent) {
                 const lower = ctx.textMsg.toLowerCase();
                 if (lower.includes('transaction failed, rolling back')) {
-                  const warnMsg = ctx.errDetail
+                  const debugMsg = ctx.errDetail
                     ? `Transação Signal revertida (${ctx.errDetail}); aguardando ressincronização de chave.`
                     : 'Transação Signal revertida; aguardando ressincronização automática de chave.';
                   if (typeof obj.debug === 'function') {
-                    obj.debug({ errDetail: ctx.errDetail ?? 'signal-retry' }, warnMsg);
+                    obj.debug({ reason: ctx.errDetail ?? 'signal-retry' }, debugMsg);
                   }
                   return;
                 }
                 const sourceLabel = ctx.senderInfo ?? ctx.messageTypeInfo ?? 'sessão Signal';
-                const warnMsg = `Falha transitória ao descriptografar mensagem (${sourceLabel}); solicitando reenvio de chave.`;
+                const detailSuffix = ctx.errDetail ? ` · ${ctx.errDetail}` : '';
+                const warnMsg = `Falha transitória ao descriptografar mensagem (${sourceLabel}${detailSuffix}); solicitando reenvio de chave.`;
                 emitToBuffer('warn', warnMsg);
-                return obj.warn(
-                  {
-                    sender: ctx.senderInfo,
-                    messageType: ctx.messageTypeInfo,
-                    isSessionRecordError: ctx.isSessionRecordError,
-                    errDetail: ctx.errDetail,
-                  },
-                  warnMsg,
-                );
+                return obj.warn(warnMsg);
               }
 
               if (ctx.isRecoverableTransportError) {
@@ -2586,16 +2590,24 @@ export class WhatsAppConnectionService {
   async reprocessMissedMessages(options?: {
     forceAllAccepted?: boolean;
     messageIds?: string[];
+    skipDuplicateCheck?: boolean;
   }): Promise<{ reprocessedCount: number; publishedCount: number }> {
-    const unpublished = this.db.listUnpublishedProcessedMessages();
-    const items =
-      options?.forceAllAccepted || unpublished.length === 0
-        ? this.db.listAcceptedProcessedMessages()
-        : unpublished;
+    const requestedIds = Array.isArray(options?.messageIds)
+      ? Array.from(new Set(options.messageIds.map((id) => id.trim()).filter(Boolean)))
+      : [];
 
-    const filtered = options?.messageIds && options.messageIds.length > 0
-      ? items.filter((i) => options.messageIds!.includes(i.messageId))
-      : items;
+    const hasExplicitSelection = requestedIds.length > 0;
+    const filtered = hasExplicitSelection
+      ? this.db.listProcessedMessagesByMessageIds(requestedIds)
+      : (() => {
+          const unpublished = this.db.listUnpublishedProcessedMessages();
+          return options?.forceAllAccepted || unpublished.length === 0
+            ? this.db.listAcceptedProcessedMessages()
+            : unpublished;
+        })();
+
+    const skipDuplicateCheck =
+      options?.skipDuplicateCheck ?? hasExplicitSelection;
 
     let reprocessedCount = 0;
     let publishedCount = 0;
@@ -2612,6 +2624,7 @@ export class WhatsAppConnectionService {
           fromMe: false,
           text: item.rawText,
           hasMedia: item.hasMedia,
+          skipDuplicateCheck,
         });
         if (res.publicationStatus === 'published') {
           publishedCount += 1;

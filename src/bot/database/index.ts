@@ -1103,6 +1103,48 @@ export class BotDatabase {
     }));
   }
 
+  listProcessedMessagesByMessageIds(messageIds: string[]): Array<{
+    id: number;
+    messageId: string;
+    sourceGroupJid: string;
+    senderJid: string | null;
+    rawText: string;
+    hasMedia: boolean;
+  }> {
+    const normalized = Array.from(
+      new Set(messageIds.map((id) => id.trim()).filter(Boolean)),
+    ).slice(0, 100);
+    if (normalized.length === 0) {
+      return [];
+    }
+
+    const placeholders = normalized.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT id, message_id, source_group_jid, sender_jid, raw_text, has_media
+         FROM processed_messages
+         WHERE message_id IN (${placeholders})
+         ORDER BY id ASC`,
+      )
+      .all(...normalized) as Array<{
+      id: number;
+      message_id: string;
+      source_group_jid: string;
+      sender_jid: string | null;
+      raw_text: string;
+      has_media: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      messageId: r.message_id,
+      sourceGroupJid: r.source_group_jid,
+      senderJid: r.sender_jid,
+      rawText: r.raw_text,
+      hasMedia: r.has_media === 1,
+    }));
+  }
+
   listRecentFailedAcceptedMessages(
     maxAgeHours = 6,
     limit = 20,

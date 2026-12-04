@@ -11,6 +11,7 @@ export interface PublishJobInput {
   dedupKey: string;
   formatted: FormattedOfferMessage;
   affiliateVerified: boolean;
+  skipDuplicateCheck?: boolean;
 }
 
 export interface PublishJobResult {
@@ -138,6 +139,7 @@ export class OfferPublisherQueue {
     }
 
     if (
+      !job.skipDuplicateCheck &&
       this.db.hasRecentPublishedDedupKey(
         job.dedupKey,
         job.targetGroupJid,

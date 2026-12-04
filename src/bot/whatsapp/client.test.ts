@@ -1303,20 +1303,18 @@ test('createBaileysLogger intercepta stream:error (440/515) sem emitir logs ERRO
 
     capturedBaileysLogger.error(
       {
-        err: new Error('No SenderKeyRecord found for decryption'),
+        err: new Error('No SenderKeyRecord found for decryption ' + 'x'.repeat(280)),
         messageType: 'skmsg',
         sender: '120363000010@g.us',
-        isSessionRecordError: true,
+        isSessionRecordError: false,
       },
       'failed to decrypt message',
     );
     assert.equal(errorCalls.length, 0);
     assert.equal(warnCalls.length, 3);
-    assert.equal((warnCalls[2]![0] as Record<string, unknown>).err, undefined);
-    assert.equal(
-      (warnCalls[2]![0] as Record<string, unknown>).errDetail,
-      'No SenderKeyRecord found for decryption',
-    );
+    assert.equal(typeof warnCalls[2]![0], 'string');
+    assert.ok((warnCalls[2]![0] as string).includes('120363000010@g.us'));
+    assert.ok(!(warnCalls[2]![0] as string).includes('isSessionRecordError'));
 
     const buffered = logBuffer.list(20);
     assert.ok(buffered.some((entry) => entry.message.includes('Stream WhatsApp encerrado (440)')));
@@ -1424,5 +1422,141 @@ test('connectionAttemptSeq cancela tentativas sobrepostas e limpa apenas pre-aut
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('reprocessMissedMessages reprocessa apenas ofertas selecionadas sem reenviar todas', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-selective-reprocess-'));
+  const config = parseEnv(
+    {
+      WA_AUTH_DIR: './auth',
+      DATABASE_PATH: './selective.db',
+      WA_PRINT_QR_IN_TERMINAL: 'false',
+      LOG_LEVEL: 'silent',
+    },
+    tempRoot,
+  );
+  const db = new BotDatabase(config.resolvedDatabasePath);
+  const logBuffer = createLogBuffer(50);
+
+  const sentCaptions: string[] = [];
+  const sockets: MockBaileysSocket[] = [];
+  let service: WhatsAppConnectionService | null = null;
+  try {
+    service = new WhatsAppConnectionService({
+      config,
+      db,
+      logger: createAppLogger('silent', false),
+      logBuffer,
+      deps: {
+        createAuthState: async () => ({
+          state: { creds: {}, keys: {} } as unknown as AuthenticationState,
+          saveCreds: async () => undefined,
+        }),
+        fetchVersion: async () => ({ version: [2, 3000, 1] }),
+        createSocket: () => {
+          const sock = new MockBaileysSocket();
+          sock.user = { id: '5511999990001:1@s.whatsapp.net', name: 'Bot Selective' };
+          (sock as SocketAdapter).sendMessage = async (_jid, content) => {
+            sentCaptions.push(content.caption ?? content.text ?? '');
+            return { key: { id: `selective-sent-${sentCaptions.length}` } };
+          };
+          sockets.push(sock);
+          return sock;
+        },
+        fetchFn: async () => new Response('', { status: 404 }),
+        watchdogIntervalMs: 5000,
+      },
+    });
+
+    await service.activateBot();
+    service.updateGroupSelection({
+      sourceGroupJid: '120363000010@g.us',
+      targetGroupJid: '120363000020@g.us',
+    });
+    service.updateMirrorSettings({
+      mirrorEnabled: true,
+      operationMode: 'mirror',
+      affiliateMode: 'tracking_params',
+      mattTool: '112233',
+      mattWord: 'canalselect',
+      minIntervalMs: 500,
+    });
+
+    sockets[0]!.ev.emit('connection.update', { connection: 'open' });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const now = new Date().toISOString();
+    const pm1 = db.recordProcessedMessage({
+      messageId: 'sel-offer-1',
+      sourceGroupJid: '120363000010@g.us',
+      senderJid: 'user-a@s.whatsapp.net',
+      rawText: 'Oferta Alpha R$ 120 https://www.mercadolivre.com.br/p/MLB101010',
+      hasMedia: false,
+      filterStatus: 'accepted',
+      filterReason: 'ok',
+      detectedUrls: ['https://www.mercadolivre.com.br/p/MLB101010'],
+      productItemId: 'MLB101010',
+      productTitle: 'Oferta Alpha',
+      createdAt: now,
+    });
+    db.createPublication({
+      processedMessageId: pm1.id!,
+      targetGroupJid: '120363000020@g.us',
+      dedupKey: 'ml:MLB101010',
+      formattedText: 'Oferta Alpha',
+      hasMedia: false,
+      status: 'published',
+      attempts: 1,
+      externalMessageId: 'old-1',
+      errorMessage: null,
+      publishedAt: now,
+      createdAt: now,
+    });
+
+    const pm2 = db.recordProcessedMessage({
+      messageId: 'sel-offer-2',
+      sourceGroupJid: '120363000010@g.us',
+      senderJid: 'user-b@s.whatsapp.net',
+      rawText: 'Oferta Beta R$ 240 https://www.mercadolivre.com.br/p/MLB202020',
+      hasMedia: false,
+      filterStatus: 'accepted',
+      filterReason: 'ok',
+      detectedUrls: ['https://www.mercadolivre.com.br/p/MLB202020'],
+      productItemId: 'MLB202020',
+      productTitle: 'Oferta Beta',
+      createdAt: now,
+    });
+    db.createPublication({
+      processedMessageId: pm2.id!,
+      targetGroupJid: '120363000020@g.us',
+      dedupKey: 'ml:MLB202020',
+      formattedText: 'Oferta Beta',
+      hasMedia: false,
+      status: 'published',
+      attempts: 1,
+      externalMessageId: 'old-2',
+      errorMessage: null,
+      publishedAt: now,
+      createdAt: now,
+    });
+
+    // Reprocess ONLY sel-offer-1
+    const summary = await service.reprocessMissedMessages({
+      messageIds: ['sel-offer-1'],
+    });
+
+    assert.equal(summary.reprocessedCount, 1);
+    assert.equal(summary.publishedCount, 1);
+    assert.equal(sentCaptions.length, 1);
+    assert.ok(sentCaptions[0]?.includes('Oferta Alpha'));
+    assert.equal(sentCaptions.some((c) => c.includes('Oferta Beta')), false);
+  } finally {
+    if (service) {
+      await service.disconnect();
+    }
+    db.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 
 

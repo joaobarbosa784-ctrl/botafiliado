@@ -26,6 +26,7 @@ export interface IncomingMirrorMessage {
   hasMedia: boolean;
   imageBuffer?: Buffer;
   imageMimetype?: string;
+  skipDuplicateCheck?: boolean;
 }
 
 export interface MirrorPipelineResult {
@@ -366,6 +367,7 @@ export class MirrorPipeline {
       dedupKey,
       formatted,
       affiliateVerified: true,
+      skipDuplicateCheck: Boolean(input.skipDuplicateCheck),
     });
 
     return {
