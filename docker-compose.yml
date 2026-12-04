@@ -1,0 +1,19 @@
+services:
+  whatsapp-affiliate-mirror:
+    build: .
+    container_name: whatsapp-affiliate-mirror
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATA_DIR: /app/applet/data
+      WA_AUTO_CONNECT: 'true'
+      MIRROR_AUTO_START: 'true'
+      WA_PRINT_QR_IN_TERMINAL: 'false'
+    volumes:
+      - wa_mirror_data:/app/applet/data
+
+volumes:
+  wa_mirror_data:

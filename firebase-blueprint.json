@@ -1,0 +1,383 @@
+{
+  "entities": {
+    "UserCloudConfig": {
+      "title": "UserCloudConfig",
+      "description": "Configuração persistente na nuvem para IDs de afiliado, múltiplos grupos de origem, modo de operação e preferências do bot.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mirrorEnabled": {
+          "type": "boolean"
+        },
+        "operationMode": {
+          "type": "string",
+          "enum": ["mirror", "own_posts", "both"]
+        },
+        "affiliateMode": {
+          "type": "string",
+          "enum": ["disabled", "linkbuilder", "tracking_params", "webhook"]
+        },
+        "affiliateTag": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "mattTool": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "mattWord": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "webhookUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "minIntervalMs": {
+          "type": "integer"
+        },
+        "duplicateWindowHours": {
+          "type": "integer"
+        },
+        "sourceGroupJid": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "sourceGroupName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sourceGroupJids": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          }
+        },
+        "sourceGroupNames": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "targetGroupJid": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "targetGroupName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "botDesiredActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "mirrorEnabled",
+        "operationMode",
+        "affiliateMode",
+        "affiliateTag",
+        "mattTool",
+        "mattWord",
+        "webhookUrl",
+        "minIntervalMs",
+        "duplicateWindowHours",
+        "sourceGroupJid",
+        "sourceGroupName",
+        "sourceGroupJids",
+        "sourceGroupNames",
+        "targetGroupJid",
+        "targetGroupName",
+        "botDesiredActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCloudSecret": {
+      "title": "UserCloudSecret",
+      "description": "Armazenamento privado e isolado do cookie de sessão do afiliado criptografado no navegador.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "encryptedCookie": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "cookieMask": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "encryptedCookie",
+        "cookieMask",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserWhatsAppSessionSecret": {
+      "title": "UserWhatsAppSessionSecret",
+      "description": "Backup privado criptografado das chaves de autenticação Baileys do WhatsApp para restauração automática sem novo QR Code.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "encryptedBundle": {
+          "type": "string",
+          "maxLength": 650000
+        },
+        "bundleHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "fileCount": {
+          "type": "integer"
+        },
+        "phoneLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "encryptedBundle",
+        "bundleHash",
+        "fileCount",
+        "phoneLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MirroredOfferRecord": {
+      "title": "MirroredOfferRecord",
+      "description": "Registro na nuvem das ofertas filtradas, links convertidos e status de publicação.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "productItemId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "productTitle": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "originalUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "convertedUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "filterStatus": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "publicationStatus": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "conversionVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "messageId",
+        "productItemId",
+        "productTitle",
+        "originalUrl",
+        "convertedUrl",
+        "filterStatus",
+        "publicationStatus",
+        "conversionVerified",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomPostRecord": {
+      "title": "CustomPostRecord",
+      "description": "Postagens próprias criadas ou agendadas pelo usuário com conversão obrigatória de afiliado.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "rawText": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "productUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "convertedUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "scheduleType": {
+          "type": "string",
+          "enum": ["now", "once", "recurring_hours", "daily"]
+        },
+        "intervalHours": {
+          "type": "integer"
+        },
+        "scheduledAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "nextRunAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "published", "paused", "failed"]
+        },
+        "lastError": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "externalMessageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastPublishedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "clientId",
+        "title",
+        "rawText",
+        "productUrl",
+        "convertedUrl",
+        "imageUrl",
+        "scheduleType",
+        "intervalHours",
+        "scheduledAt",
+        "nextRunAt",
+        "status",
+        "lastError",
+        "externalMessageId",
+        "lastPublishedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/configs/{configId}": {
+      "schema": {
+        "$ref": "#/entities/UserCloudConfig"
+      },
+      "description": "Configuração de afiliado, múltiplos grupos e modo de operação do usuário na nuvem (docId: default)."
+    },
+    "/users/{userId}/private/{secretId}": {
+      "schema": {
+        "$ref": "#/entities/UserCloudSecret"
+      },
+      "description": "Cofre isolado de credenciais criptografadas do usuário (docIds: affiliate_session, whatsapp_session)."
+    },
+    "/users/{userId}/offers/{offerId}": {
+      "schema": {
+        "$ref": "#/entities/MirroredOfferRecord"
+      },
+      "description": "Histórico na nuvem de ofertas processadas e links convertidos do usuário."
+    },
+    "/users/{userId}/custom_posts/{postId}": {
+      "schema": {
+        "$ref": "#/entities/CustomPostRecord"
+      },
+      "description": "Postagens próprias e agendamentos criados pelo usuário na nuvem."
+    }
+  }
+}

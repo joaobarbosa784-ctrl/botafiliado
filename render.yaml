@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: whatsapp-affiliate-mirror
+    runtime: docker
+    plan: starter
+    autoDeploy: true
+    healthCheckPath: /api/health
+    disk:
+      name: wa-mirror-data
+      mountPath: /app/applet/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: '3000'
+      - key: DATA_DIR
+        value: /app/applet/data
+      - key: WA_AUTO_CONNECT
+        value: 'true'
+      - key: MIRROR_AUTO_START
+        value: 'true'
+      - key: WA_PRINT_QR_IN_TERMINAL
+        value: 'false'

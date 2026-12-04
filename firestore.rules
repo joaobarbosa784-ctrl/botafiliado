@@ -1,0 +1,490 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global catch-all default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserCloudConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'mirrorEnabled',
+          'operationMode',
+          'affiliateMode',
+          'affiliateTag',
+          'mattTool',
+          'mattWord',
+          'webhookUrl',
+          'minIntervalMs',
+          'duplicateWindowHours',
+          'sourceGroupJid',
+          'sourceGroupName',
+          'sourceGroupJids',
+          'sourceGroupNames',
+          'targetGroupJid',
+          'targetGroupName',
+          'botDesiredActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'mirrorEnabled',
+          'operationMode',
+          'affiliateMode',
+          'affiliateTag',
+          'mattTool',
+          'mattWord',
+          'webhookUrl',
+          'minIntervalMs',
+          'duplicateWindowHours',
+          'sourceGroupJid',
+          'sourceGroupName',
+          'sourceGroupJids',
+          'sourceGroupNames',
+          'targetGroupJid',
+          'targetGroupName',
+          'botDesiredActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == userId
+        && data.mirrorEnabled is bool
+        && data.operationMode is string
+        && data.operationMode in ['mirror', 'own_posts', 'both']
+        && data.affiliateMode is string
+        && data.affiliateMode.size() <= 32
+        && data.affiliateMode in ['disabled', 'linkbuilder', 'tracking_params', 'webhook']
+        && data.affiliateTag is string
+        && data.affiliateTag.size() <= 120
+        && data.mattTool is string
+        && data.mattTool.size() <= 120
+        && data.mattWord is string
+        && data.mattWord.size() <= 120
+        && data.webhookUrl is string
+        && data.webhookUrl.size() <= 500
+        && data.minIntervalMs is int
+        && data.minIntervalMs >= 500
+        && data.minIntervalMs <= 300000
+        && data.duplicateWindowHours is int
+        && data.duplicateWindowHours >= 1
+        && data.duplicateWindowHours <= 720
+        && data.sourceGroupJid is string
+        && data.sourceGroupJid.size() <= 160
+        && data.sourceGroupName is string
+        && data.sourceGroupName.size() <= 200
+        && data.sourceGroupJids is list
+        && data.sourceGroupJids.size() <= 20
+        && (data.sourceGroupJids.size() == 0 || (data.sourceGroupJids[0] is string && data.sourceGroupJids[0].size() <= 160))
+        && data.sourceGroupNames is list
+        && data.sourceGroupNames.size() <= 20
+        && (data.sourceGroupNames.size() == 0 || (data.sourceGroupNames[0] is string && data.sourceGroupNames[0].size() <= 200))
+        && data.targetGroupJid is string
+        && data.targetGroupJid.size() <= 160
+        && data.targetGroupName is string
+        && data.targetGroupName.size() <= 200
+        && data.botDesiredActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserCloudSecret(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'encryptedCookie',
+          'cookieMask',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'encryptedCookie',
+          'cookieMask',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == userId
+        && data.encryptedCookie is string
+        && data.encryptedCookie.size() <= 8192
+        && data.cookieMask is string
+        && data.cookieMask.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserWhatsAppSessionSecret(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'encryptedBundle',
+          'bundleHash',
+          'fileCount',
+          'phoneLabel',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'encryptedBundle',
+          'bundleHash',
+          'fileCount',
+          'phoneLabel',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == userId
+        && data.encryptedBundle is string
+        && data.encryptedBundle.size() >= 2
+        && data.encryptedBundle.size() <= 650000
+        && data.bundleHash is string
+        && data.bundleHash.size() >= 1
+        && data.bundleHash.size() <= 128
+        && data.fileCount is int
+        && data.fileCount >= 1
+        && data.fileCount <= 200
+        && data.phoneLabel is string
+        && data.phoneLabel.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMirroredOfferRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'messageId',
+          'productItemId',
+          'productTitle',
+          'originalUrl',
+          'convertedUrl',
+          'filterStatus',
+          'publicationStatus',
+          'conversionVerified',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'messageId',
+          'productItemId',
+          'productTitle',
+          'originalUrl',
+          'convertedUrl',
+          'filterStatus',
+          'publicationStatus',
+          'conversionVerified',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == userId
+        && data.messageId is string
+        && data.messageId.size() >= 1
+        && data.messageId.size() <= 128
+        && data.productItemId is string
+        && data.productItemId.size() <= 64
+        && data.productTitle is string
+        && data.productTitle.size() <= 300
+        && data.originalUrl is string
+        && data.originalUrl.size() <= 1000
+        && data.convertedUrl is string
+        && data.convertedUrl.size() <= 1000
+        && data.filterStatus is string
+        && data.filterStatus.size() <= 64
+        && data.publicationStatus is string
+        && data.publicationStatus.size() <= 64
+        && data.conversionVerified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomPostRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'clientId',
+          'title',
+          'rawText',
+          'productUrl',
+          'convertedUrl',
+          'imageUrl',
+          'scheduleType',
+          'intervalHours',
+          'scheduledAt',
+          'nextRunAt',
+          'status',
+          'lastError',
+          'externalMessageId',
+          'lastPublishedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'clientId',
+          'title',
+          'rawText',
+          'productUrl',
+          'convertedUrl',
+          'imageUrl',
+          'scheduleType',
+          'intervalHours',
+          'scheduledAt',
+          'nextRunAt',
+          'status',
+          'lastError',
+          'externalMessageId',
+          'lastPublishedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == userId
+        && data.clientId is string
+        && data.clientId.size() >= 1
+        && data.clientId.size() <= 128
+        && data.title is string
+        && data.title.size() <= 200
+        && data.rawText is string
+        && data.rawText.size() >= 1
+        && data.rawText.size() <= 4000
+        && data.productUrl is string
+        && data.productUrl.size() >= 1
+        && data.productUrl.size() <= 1000
+        && data.convertedUrl is string
+        && data.convertedUrl.size() <= 1000
+        && data.imageUrl is string
+        && data.imageUrl.size() <= 1000
+        && data.scheduleType is string
+        && data.scheduleType in ['now', 'once', 'recurring_hours', 'daily']
+        && data.intervalHours is int
+        && data.intervalHours >= 0
+        && data.intervalHours <= 720
+        && data.scheduledAt is string
+        && data.scheduledAt.size() <= 64
+        && data.nextRunAt is string
+        && data.nextRunAt.size() <= 64
+        && data.status is string
+        && data.status in ['scheduled', 'published', 'paused', 'failed']
+        && data.lastError is string
+        && data.lastError.size() <= 500
+        && data.externalMessageId is string
+        && data.externalMessageId.size() <= 128
+        && data.lastPublishedAt is string
+        && data.lastPublishedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/configs/{configId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(configId) && configId == 'default';
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(configId)
+        && configId == 'default'
+        && isValidUserCloudConfig(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(configId)
+        && configId == 'default'
+        && isValidUserCloudConfig(incoming(), userId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mirrorEnabled',
+            'operationMode',
+            'affiliateMode',
+            'affiliateTag',
+            'mattTool',
+            'mattWord',
+            'webhookUrl',
+            'minIntervalMs',
+            'duplicateWindowHours',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'sourceGroupJid',
+            'sourceGroupName',
+            'sourceGroupJids',
+            'sourceGroupNames',
+            'targetGroupJid',
+            'targetGroupName',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'botDesiredActive',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'mirrorEnabled',
+            'operationMode',
+            'affiliateMode',
+            'affiliateTag',
+            'mattTool',
+            'mattWord',
+            'webhookUrl',
+            'minIntervalMs',
+            'duplicateWindowHours',
+            'sourceGroupJid',
+            'sourceGroupName',
+            'sourceGroupJids',
+            'sourceGroupNames',
+            'targetGroupJid',
+            'targetGroupName',
+            'botDesiredActive',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(configId) && configId == 'default';
+    }
+
+    match /users/{userId}/private/{secretId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(secretId) && secretId in ['affiliate_session', 'whatsapp_session'];
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(secretId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (secretId == 'affiliate_session' && isValidUserCloudSecret(incoming(), userId))
+          || (secretId == 'whatsapp_session' && isValidUserWhatsAppSessionSecret(incoming(), userId))
+        );
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(secretId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            secretId == 'affiliate_session'
+            && isValidUserCloudSecret(incoming(), userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'encryptedCookie',
+              'cookieMask',
+              'updatedAt'
+            ])
+          )
+          || (
+            secretId == 'whatsapp_session'
+            && isValidUserWhatsAppSessionSecret(incoming(), userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'encryptedBundle',
+              'bundleHash',
+              'fileCount',
+              'phoneLabel',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(secretId) && secretId in ['affiliate_session', 'whatsapp_session'];
+    }
+
+    match /users/{userId}/offers/{offerId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(offerId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(offerId)
+        && isValidMirroredOfferRecord(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(offerId)
+        && isValidMirroredOfferRecord(incoming(), userId)
+        && existing().publicationStatus != 'published'
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().messageId == existing().messageId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'productItemId',
+          'productTitle',
+          'convertedUrl',
+          'filterStatus',
+          'publicationStatus',
+          'conversionVerified',
+          'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(offerId);
+    }
+
+    match /users/{userId}/custom_posts/{postId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(postId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(postId)
+        && isValidCustomPostRecord(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(postId)
+        && isValidCustomPostRecord(incoming(), userId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'rawText',
+          'productUrl',
+          'convertedUrl',
+          'imageUrl',
+          'scheduleType',
+          'intervalHours',
+          'scheduledAt',
+          'nextRunAt',
+          'status',
+          'lastError',
+          'externalMessageId',
+          'lastPublishedAt',
+          'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(postId);
+    }
+  }
+}

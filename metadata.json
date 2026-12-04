@@ -1,0 +1,8 @@
+{
+  "name": "WhatsApp Affiliate Mirror",
+  "description": "Sistema modular para conexão WhatsApp via Baileys, identificação de grupos e preparação de espelhamento de ofertas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
