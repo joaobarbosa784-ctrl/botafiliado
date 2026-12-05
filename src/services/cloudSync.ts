@@ -13,7 +13,12 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  raceWithFirestoreQuota,
+} from '../firebase.ts';
 import type {
   AffiliateProviderMode,
   BotOperationMode,
@@ -305,31 +310,35 @@ export async function saveFullCloudConfig(
     };
 
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ...sanitized,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        setDoc(ref, {
+          ...sanitized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        mirrorEnabled: sanitized.mirrorEnabled,
-        operationMode: sanitized.operationMode,
-        affiliateMode: sanitized.affiliateMode,
-        affiliateTag: sanitized.affiliateTag,
-        mattTool: sanitized.mattTool,
-        mattWord: sanitized.mattWord,
-        webhookUrl: sanitized.webhookUrl,
-        minIntervalMs: sanitized.minIntervalMs,
-        duplicateWindowHours: sanitized.duplicateWindowHours,
-        sourceGroupJid: sanitized.sourceGroupJid,
-        sourceGroupName: sanitized.sourceGroupName,
-        sourceGroupJids: sanitized.sourceGroupJids,
-        sourceGroupNames: sanitized.sourceGroupNames,
-        targetGroupJid: sanitized.targetGroupJid,
-        targetGroupName: sanitized.targetGroupName,
-        botDesiredActive: sanitized.botDesiredActive,
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        updateDoc(ref, {
+          mirrorEnabled: sanitized.mirrorEnabled,
+          operationMode: sanitized.operationMode,
+          affiliateMode: sanitized.affiliateMode,
+          affiliateTag: sanitized.affiliateTag,
+          mattTool: sanitized.mattTool,
+          mattWord: sanitized.mattWord,
+          webhookUrl: sanitized.webhookUrl,
+          minIntervalMs: sanitized.minIntervalMs,
+          duplicateWindowHours: sanitized.duplicateWindowHours,
+          sourceGroupJid: sanitized.sourceGroupJid,
+          sourceGroupName: sanitized.sourceGroupName,
+          sourceGroupJids: sanitized.sourceGroupJids,
+          sourceGroupNames: sanitized.sourceGroupNames,
+          targetGroupJid: sanitized.targetGroupJid,
+          targetGroupName: sanitized.targetGroupName,
+          botDesiredActive: sanitized.botDesiredActive,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -372,19 +381,23 @@ export async function saveCloudSecret(
     const existing = await getDoc(ref);
 
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ownerUid: clampStr(uid, 128),
-        encryptedCookie,
-        cookieMask,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        setDoc(ref, {
+          ownerUid: clampStr(uid, 128),
+          encryptedCookie,
+          cookieMask,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        encryptedCookie,
-        cookieMask,
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        updateDoc(ref, {
+          encryptedCookie,
+          cookieMask,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
     return cookieMask;
   } catch (error) {
@@ -395,7 +408,7 @@ export async function saveCloudSecret(
 export async function clearCloudSecret(uid: string): Promise<void> {
   const path = `users/${uid}/private/affiliate_session`;
   try {
-    await deleteDoc(getSecretDocRef(uid));
+    await raceWithFirestoreQuota(deleteDoc(getSecretDocRef(uid)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -459,23 +472,27 @@ export async function saveWhatsAppSessionSecret(
 
     const existing = await getDoc(ref);
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ownerUid: clampStr(uid, 128),
-        encryptedBundle,
-        bundleHash,
-        fileCount,
-        phoneLabel,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        setDoc(ref, {
+          ownerUid: clampStr(uid, 128),
+          encryptedBundle,
+          bundleHash,
+          fileCount,
+          phoneLabel,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        encryptedBundle,
-        bundleHash,
-        fileCount,
-        phoneLabel,
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        updateDoc(ref, {
+          encryptedBundle,
+          bundleHash,
+          fileCount,
+          phoneLabel,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -485,7 +502,7 @@ export async function saveWhatsAppSessionSecret(
 export async function clearWhatsAppSessionSecret(uid: string): Promise<void> {
   const path = `users/${uid}/private/whatsapp_session`;
   try {
-    await deleteDoc(getWhatsAppSecretDocRef(uid));
+    await raceWithFirestoreQuota(deleteDoc(getWhatsAppSecretDocRef(uid)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -494,12 +511,12 @@ export async function clearWhatsAppSessionSecret(uid: string): Promise<void> {
 export async function syncOfferRecordToCloud(
   uid: string,
   item: MirrorActivityItem,
+  knownCloudOffer?: CloudOfferSummary | null,
 ): Promise<void> {
   const docId = sanitizeFirestoreId(item.messageId);
   const path = `users/${uid}/offers/${docId}`;
   const ref = doc(db, 'users', uid, 'offers', docId);
   try {
-    const existing = await getDoc(ref);
     const payload = {
       ownerUid: clampStr(uid, 128),
       messageId: clampStr(item.messageId, 128) || docId,
@@ -512,12 +529,32 @@ export async function syncOfferRecordToCloud(
       conversionVerified: Boolean(item.conversionVerified),
     };
 
+    if (knownCloudOffer) {
+      if (knownCloudOffer.publicationStatus === 'published') {
+        return;
+      }
+      if (
+        knownCloudOffer.productItemId === payload.productItemId &&
+        knownCloudOffer.productTitle === payload.productTitle &&
+        knownCloudOffer.convertedUrl === payload.convertedUrl &&
+        knownCloudOffer.filterStatus === payload.filterStatus &&
+        knownCloudOffer.publicationStatus === payload.publicationStatus &&
+        knownCloudOffer.conversionVerified === payload.conversionVerified
+      ) {
+        return;
+      }
+    }
+
+    const existing = await getDoc(ref);
+
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        setDoc(ref, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
       return;
     }
 
@@ -526,15 +563,17 @@ export async function syncOfferRecordToCloud(
       return;
     }
 
-    await updateDoc(ref, {
-      productItemId: payload.productItemId,
-      productTitle: payload.productTitle,
-      convertedUrl: payload.convertedUrl,
-      filterStatus: payload.filterStatus,
-      publicationStatus: payload.publicationStatus,
-      conversionVerified: payload.conversionVerified,
-      updatedAt: serverTimestamp(),
-    });
+    await raceWithFirestoreQuota(
+      updateDoc(ref, {
+        productItemId: payload.productItemId,
+        productTitle: payload.productTitle,
+        convertedUrl: payload.convertedUrl,
+        filterStatus: payload.filterStatus,
+        publicationStatus: payload.publicationStatus,
+        conversionVerified: payload.conversionVerified,
+        updatedAt: serverTimestamp(),
+      }),
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -543,6 +582,7 @@ export async function syncOfferRecordToCloud(
 export function subscribeCloudOffers(
   uid: string,
   onOffers: (offers: CloudOfferSummary[]) => void,
+  onError?: (err: unknown) => void,
 ): Unsubscribe {
   const path = `users/${uid}/offers`;
   const q = query(
@@ -570,6 +610,7 @@ export function subscribeCloudOffers(
       onOffers(items);
     },
     (error) => {
+      onError?.(error);
       handleFirestoreError(error, OperationType.LIST, path);
     },
   );
@@ -601,18 +642,22 @@ export async function syncCustomPostToCloud(
     };
 
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ownerUid: clampStr(uid, 128),
-        clientId: clampStr(post.clientId, 128) || docId,
-        ...mutablePayload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        setDoc(ref, {
+          ownerUid: clampStr(uid, 128),
+          clientId: clampStr(post.clientId, 128) || docId,
+          ...mutablePayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        ...mutablePayload,
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithFirestoreQuota(
+        updateDoc(ref, {
+          ...mutablePayload,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -662,7 +707,9 @@ export async function deleteCustomPostFromCloud(
   const docId = sanitizeFirestoreId(clientId);
   const path = `users/${uid}/custom_posts/${docId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'custom_posts', docId));
+    await raceWithFirestoreQuota(
+      deleteDoc(doc(db, 'users', uid, 'custom_posts', docId)),
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

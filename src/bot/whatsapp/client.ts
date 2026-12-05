@@ -170,7 +170,7 @@ const ACTIVE_PING_IDLE_MS = 20000;
 const ACTIVE_PING_TIMEOUT_MS = 8000;
 const PROACTIVE_SESSION_REFRESH_MS = 45 * 60 * 1000;
 const OFFLINE_APPEND_MAX_AGE_MS = 15 * 60 * 1000;
-const MAX_AUTH_BUNDLE_JSON_BYTES = 400000;
+const MAX_AUTH_BUNDLE_JSON_BYTES = 95000;
 const FALLBACK_WA_VERSION: [number, number, number] = [2, 3000, 1043857760];
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -1114,15 +1114,20 @@ export class WhatsAppConnectionService {
     const targetLevel = this.config.LOG_LEVEL === 'silent' ? 'silent' : 'warn';
     const base = this.logger.child({ module: 'baileys' }, { level: targetLevel });
 
+    const compactFirstLine = (text: string): string | null => {
+      const firstLine = text.split('\n')[0]?.trim() ?? '';
+      return firstLine ? firstLine.slice(0, 200) : null;
+    };
+
     const extractErrDetail = (val: unknown): string | null => {
       if (!val) return null;
-      if (typeof val === 'string') return val.trim() || null;
-      if (val instanceof Error) return val.message?.trim() || val.name || null;
+      if (typeof val === 'string') return compactFirstLine(val);
+      if (val instanceof Error) return compactFirstLine(val.message || val.name);
       if (typeof val === 'object') {
         const msg = (val as { message?: unknown }).message;
-        if (typeof msg === 'string' && msg.trim()) return msg.trim();
+        if (typeof msg === 'string' && msg.trim()) return compactFirstLine(msg);
         const name = (val as { name?: unknown }).name;
-        if (typeof name === 'string' && name.trim()) return name.trim();
+        if (typeof name === 'string' && name.trim()) return compactFirstLine(name);
       }
       return null;
     };
@@ -1213,20 +1218,22 @@ export class WhatsAppConnectionService {
             else if (typeof obj.message === 'string') textMsg = obj.message;
           }
 
-          // Strip bulky XML trees, raw Error objects, and error-named booleans
-          // so Pino never prints `fullErrorNode`, `node`, `error: {}`, or `isSessionRecordError: false`.
+          // Strip bulky XML trees, raw Error objects/stacks, errorType, and error-named booleans
+          // so Pino never prints `fullErrorNode`, `node`, `error: {}`, `errorType: "Error"`, or stack dumps.
           if (
             'fullErrorNode' in obj ||
             'reasonNode' in obj ||
             'node' in obj ||
             'error' in obj ||
             'err' in obj ||
+            'errorType' in obj ||
             'isSessionRecordError' in obj
           ) {
             const rest = { ...obj };
             delete rest.fullErrorNode;
             delete rest.reasonNode;
             delete rest.node;
+            delete rest.errorType;
             delete rest.isSessionRecordError;
             if ('error' in rest) {
               delete rest.error;
@@ -1263,12 +1270,21 @@ export class WhatsAppConnectionService {
       const isScheduledPhoneRetryWarn =
         lowerText.includes('failed to send scheduled phone request') ||
         lowerText.includes('failed to check session recreation');
-      const isRecoverableTransportError =
-        isStreamErrorEvent ||
-        isSignalDecryptRetryEvent ||
+      const isTransientRetryOrHandlingEvent =
         lowerText.includes('error in handling message') ||
         lowerText.includes('failed to send retry') ||
         lowerText.includes('failed to ack message') ||
+        lowerText.includes('failed to ack receipt') ||
+        lowerText.includes('failed to ack notification') ||
+        lowerText.includes('failed to request placeholder resend') ||
+        lowerText.includes('blocked on missing key') ||
+        lowerText.includes('failed to sync') ||
+        lowerText.includes('failed to find key') ||
+        (errDetail?.toLowerCase().includes('failed to find key') ?? false);
+      const isRecoverableTransportError =
+        isStreamErrorEvent ||
+        isSignalDecryptRetryEvent ||
+        isTransientRetryOrHandlingEvent ||
         lowerText.includes('connection errored') ||
         lowerText.includes('websocket error') ||
         lowerText.includes('error in sending message') ||
@@ -1284,12 +1300,13 @@ export class WhatsAppConnectionService {
         isStreamErrorEvent,
         isSignalDecryptRetryEvent,
         isScheduledPhoneRetryWarn,
+        isTransientRetryOrHandlingEvent,
         isRecoverableTransportError,
         sanitizedArgs,
       };
     };
 
-    const emitToBuffer = (level: 'info' | 'warn' | 'error', summary: string) => {
+    const emitToBuffer = (level: 'info' | 'warn' | 'error' | 'debug', summary: string) => {
       if (this.config.LOG_LEVEL === 'silent' || !summary) return;
       this.logBuffer.push(level, 'baileys', summary);
     };
@@ -1300,12 +1317,13 @@ export class WhatsAppConnectionService {
           if (prop === 'warn') {
             return (...args: unknown[]) => {
               const ctx = parseBaileysErrorContext(args);
-              if (ctx.isScheduledPhoneRetryWarn) {
+              if (ctx.isScheduledPhoneRetryWarn || ctx.isTransientRetryOrHandlingEvent) {
                 const debugMsg = ctx.errDetail
-                  ? `Reenvio agendado de placeholder adiado (${ctx.errDetail}).`
-                  : 'Reenvio agendado de placeholder adiado durante reconexão.';
+                  ? `Sincronização/reenvio Baileys adiado (${ctx.errDetail}).`
+                  : 'Sincronização/reenvio Baileys adiado.';
+                emitToBuffer('debug', debugMsg);
                 if (typeof obj.debug === 'function') {
-                  return obj.debug({ reason: ctx.errDetail ?? 'placeholder-retry' }, debugMsg);
+                  return obj.debug({ reason: ctx.errDetail ?? 'baileys-retry-warn' }, debugMsg);
                 }
                 return;
               }
@@ -1357,6 +1375,16 @@ export class WhatsAppConnectionService {
                 const warnMsg = `Falha transitória ao descriptografar mensagem (${sourceLabel}${detailSuffix}); solicitando reenvio de chave.`;
                 emitToBuffer('warn', warnMsg);
                 return obj.warn(warnMsg);
+              }
+
+              if (ctx.isTransientRetryOrHandlingEvent) {
+                const detailSuffix = ctx.errDetail ? ` (${ctx.errDetail})` : '';
+                const summary = `Evento transitório no recebimento/reenvio WhatsApp${detailSuffix}; aguardando próxima sincronização.`;
+                emitToBuffer('debug', summary);
+                if (typeof obj.debug === 'function') {
+                  return obj.debug({ reason: ctx.errDetail ?? 'transient-message-handling' }, summary);
+                }
+                return;
               }
 
               if (ctx.isRecoverableTransportError) {

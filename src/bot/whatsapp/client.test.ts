@@ -1316,7 +1316,11 @@ test('createBaileysLogger intercepta stream:error (440/515) sem emitir logs ERRO
     assert.ok((warnCalls[2]![0] as string).includes('120363000010@g.us'));
     assert.ok(!(warnCalls[2]![0] as string).includes('isSessionRecordError'));
 
-    // 5. error in handling message -> downgraded from ERROR to sanitized warn without node XML or error: {}
+    // 5. Failed to send retry & error in handling message -> routed cleanly to debug without ERROR or WARN stdout noise
+    capturedBaileysLogger.error(
+      { err: new Error('Connection Closed') },
+      'Failed to send retry',
+    );
     capturedBaileysLogger.error(
       {
         error: new Error('No matching sessions found for message'),
@@ -1325,23 +1329,33 @@ test('createBaileysLogger intercepta stream:error (440/515) sem emitir logs ERRO
       'error in handling message',
     );
     assert.equal(errorCalls.length, 0);
-    assert.equal(warnCalls.length, 4);
-    assert.equal((warnCalls[3]![0] as Record<string, unknown>).node, undefined);
-    assert.equal((warnCalls[3]![0] as Record<string, unknown>).error, undefined);
+    assert.equal(warnCalls.length, 3);
+    assert.equal(debugCalls.length, 4);
 
-    // 6. failed to send scheduled phone request -> routed cleanly to debug without error: {}
+    // 6. failed to send scheduled phone request & App State missing key -> routed cleanly to debug without errorType/stack noise
     capturedBaileysLogger.warn(
       { error: new Error('Connection Closed'), msgId: 'MSG-RETRY-1' },
       'failed to send scheduled phone request',
     );
+    capturedBaileysLogger.warn(
+      {
+        name: 'regular_high',
+        attempt: 5,
+        errorType: 'Error',
+        error: 'Error: failed to find key "AAAAAHv+" to decode mutation\n    at getKey (/app/applet/node_modules/@whiskeysockets/baileys/src/Utils/chat-utils.ts:309:10)',
+      },
+      'regular_high blocked on missing key from v42, parking after 5 attempts',
+    );
     assert.equal(errorCalls.length, 0);
-    assert.equal(warnCalls.length, 4);
-    assert.equal(debugCalls.length, 3);
+    assert.equal(warnCalls.length, 3);
+    assert.equal(debugCalls.length, 6);
 
     const buffered = logBuffer.list(20);
     assert.ok(buffered.some((entry) => entry.message.includes('Stream WhatsApp encerrado (440)')));
     assert.ok(buffered.some((entry) => entry.message.includes('Stream WhatsApp reiniciando pós-pareamento (515)')));
     assert.ok(buffered.some((entry) => entry.message.includes('Falha transitória ao descriptografar mensagem')));
+    assert.ok(buffered.some((entry) => entry.message.includes('Evento transitório no recebimento/reenvio WhatsApp')));
+    assert.ok(buffered.some((entry) => entry.message.includes('Sincronização/reenvio Baileys adiado')));
   } finally {
     if (service) {
       await service.disconnect();

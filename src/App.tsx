@@ -14,8 +14,11 @@ import {
   auth,
   googleProvider,
   onAuthStateChanged,
+  resumeFirestoreForManualSync,
   signInWithPopup,
   signOut,
+  subscribeFirestoreQuotaTripped,
+  tripFirestoreQuotaLock,
   type User,
 } from './firebase.ts';
 import {
@@ -33,6 +36,8 @@ import {
   subscribeCloudOffers,
   syncCustomPostToCloud,
   syncOfferRecordToCloud,
+  type CloudConfigData,
+  type CloudOfferSummary,
 } from './services/cloudSync.ts';
 import type {
   ActiveTab,
@@ -45,6 +50,19 @@ import {
   computeBotSetupGuide,
   resolveSourceGroupJids,
 } from './utils/botSetupSteps.ts';
+import {
+  areCloudConfigsEqual,
+  clearPersistedQuotaPause,
+  getFirestoreQuotaMessage,
+  getNextQuotaBackoffUntilMs,
+  isFirestoreQuotaExhaustedError,
+  readPersistedAuthBackupMeta,
+  readPersistedQuotaPauseUntil,
+  shouldAllowAutomaticAuthBackup,
+  shouldSyncOfferToCloud,
+  writePersistedAuthBackupMeta,
+  writePersistedQuotaPauseUntil,
+} from './utils/cloudSyncQuota.ts';
 
 function hasConfiguredServerState(snapshot: WhatsAppSnapshot): boolean {
   const sourceJids = resolveSourceGroupJids(snapshot.selection);
@@ -83,7 +101,14 @@ export default function App() {
   const hydratedUidRef = useRef<string | null>(null);
   const syncedOfferSignaturesRef = useRef<Map<string, string>>(new Map());
   const syncedCustomPostSignaturesRef = useRef<Map<string, string>>(new Map());
+  const cloudOffersMapRef = useRef<Map<string, CloudOfferSummary>>(new Map());
+  const cloudOffersReadyRef = useRef(false);
   const lastBackedUpAuthHashRef = useRef<string | null>(null);
+  const lastBackedUpAtRef = useRef<number>(0);
+  const hasCloudBackupRef = useRef(false);
+  const authBackupInFlightRef = useRef(false);
+  const lastSyncedConfigRef = useRef<CloudConfigData | null>(null);
+  const quotaPausedUntilRef = useRef<number>(0);
   const snapshotVersionRef = useRef(0);
 
   const fetchSnapshot = useCallback(async () => {
@@ -109,6 +134,46 @@ export default function App() {
     void fetchSnapshot();
   }, [fetchSnapshot]);
 
+  const isQuotaPausedForUser = useCallback((uid: string): boolean => {
+    const now = Date.now();
+    if (quotaPausedUntilRef.current > now) return true;
+    const persisted = readPersistedQuotaPauseUntil(uid);
+    if (persisted > now) {
+      quotaPausedUntilRef.current = persisted;
+      return true;
+    }
+    quotaPausedUntilRef.current = 0;
+    return false;
+  }, []);
+
+  const handleCloudWriteError = useCallback(
+    (uid: string, err: unknown, fallbackMessage: string) => {
+      if (isFirestoreQuotaExhaustedError(err)) {
+        const until = getNextQuotaBackoffUntilMs();
+        quotaPausedUntilRef.current = until;
+        writePersistedQuotaPauseUntil(uid, until);
+        tripFirestoreQuotaLock();
+        setCloudError(getFirestoreQuotaMessage());
+        return;
+      }
+      setCloudError(err instanceof Error ? err.message : fallbackMessage);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return subscribeFirestoreQuotaTripped(() => {
+      const uid = cloudUser?.uid ?? auth.currentUser?.uid;
+      if (uid) {
+        const until = getNextQuotaBackoffUntilMs();
+        quotaPausedUntilRef.current = until;
+        writePersistedQuotaPauseUntil(uid, until);
+      }
+      setCloudSyncing(false);
+      setCloudError(getFirestoreQuotaMessage());
+    });
+  }, [cloudUser?.uid]);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setCloudUser(user);
@@ -116,16 +181,51 @@ export default function App() {
       if (!user) {
         hydratedUidRef.current = null;
         lastBackedUpAuthHashRef.current = null;
+        lastBackedUpAtRef.current = 0;
+        hasCloudBackupRef.current = false;
+        lastSyncedConfigRef.current = null;
+        cloudOffersMapRef.current.clear();
+        cloudOffersReadyRef.current = false;
+        syncedOfferSignaturesRef.current.clear();
+        syncedCustomPostSignaturesRef.current.clear();
+        quotaPausedUntilRef.current = 0;
         setHasCloudSecret(false);
         setHasWhatsAppBackup(false);
         setLastSyncedAt(null);
+      } else {
+        const persistedMeta = readPersistedAuthBackupMeta(user.uid);
+        if (persistedMeta) {
+          lastBackedUpAuthHashRef.current = persistedMeta.hash;
+          lastBackedUpAtRef.current = persistedMeta.atMs;
+        }
+        const pausedUntil = readPersistedQuotaPauseUntil(user.uid);
+        quotaPausedUntilRef.current = pausedUntil;
+        if (pausedUntil > Date.now()) {
+          setCloudError(getFirestoreQuotaMessage());
+        }
       }
     });
     return () => unsub();
   }, []);
 
   const backupWhatsAppSessionToCloud = useCallback(
-    async (user: User, authRevisionHash: string) => {
+    async (user: User, authRevisionHash: string, force = false) => {
+      if (authBackupInFlightRef.current) return;
+      if (!force && isQuotaPausedForUser(user.uid)) return;
+      if (
+        !force &&
+        !shouldAllowAutomaticAuthBackup({
+          nowMs: Date.now(),
+          lastBackupAtMs: lastBackedUpAtRef.current,
+          lastBackedUpHash: lastBackedUpAuthHashRef.current,
+          currentHash: authRevisionHash,
+          hasExistingCloudBackup: hasCloudBackupRef.current,
+        })
+      ) {
+        return;
+      }
+
+      authBackupInFlightRef.current = true;
       try {
         const res = await fetch('/api/whatsapp/auth/backup');
         if (!res.ok) return;
@@ -139,52 +239,70 @@ export default function App() {
         };
         if (!data.bundle?.bundleJson) return;
         await saveWhatsAppSessionSecret(user.uid, data.bundle);
+        const nowMs = Date.now();
         lastBackedUpAuthHashRef.current = authRevisionHash;
+        lastBackedUpAtRef.current = nowMs;
+        hasCloudBackupRef.current = true;
+        writePersistedAuthBackupMeta(user.uid, {
+          hash: authRevisionHash,
+          atMs: nowMs,
+        });
         setHasWhatsAppBackup(true);
         setLastSyncedAt(new Date().toISOString());
       } catch (err) {
-        setCloudError(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao salvar backup criptografado do WhatsApp na nuvem.',
+        handleCloudWriteError(
+          user.uid,
+          err,
+          'Falha ao salvar backup criptografado do WhatsApp na nuvem.',
         );
+      } finally {
+        authBackupInFlightRef.current = false;
       }
     },
-    [],
+    [handleCloudWriteError, isQuotaPausedForUser],
   );
 
   const pushSnapshotToCloud = useCallback(
-    async (user: User, nextSnapshot: WhatsAppSnapshot) => {
+    async (user: User, nextSnapshot: WhatsAppSnapshot, isManual = false) => {
+      if (!isManual && isQuotaPausedForUser(user.uid)) {
+        return;
+      }
+      if (isManual) {
+        quotaPausedUntilRef.current = 0;
+        clearPersistedQuotaPause(user.uid);
+        await resumeFirestoreForManualSync();
+      }
       setCloudSyncing(true);
       setCloudError(null);
       try {
-        await saveFullCloudConfig(
-          user.uid,
-          snapshotToCloudConfig(user.uid, nextSnapshot),
-        );
+        const nextConfig = snapshotToCloudConfig(user.uid, nextSnapshot);
+        if (isManual || !areCloudConfigsEqual(lastSyncedConfigRef.current, nextConfig)) {
+          await saveFullCloudConfig(user.uid, nextConfig);
+          lastSyncedConfigRef.current = nextConfig;
+        }
         if (
           nextSnapshot.mode === 'baileys' &&
           nextSnapshot.hasPersistedAuth &&
-          nextSnapshot.authRevisionHash &&
-          nextSnapshot.authRevisionHash !== lastBackedUpAuthHashRef.current
+          nextSnapshot.authRevisionHash
         ) {
           await backupWhatsAppSessionToCloud(
             user,
             nextSnapshot.authRevisionHash,
+            isManual,
           );
         }
         setLastSyncedAt(new Date().toISOString());
       } catch (err) {
-        setCloudError(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao salvar configurações na nuvem.',
+        handleCloudWriteError(
+          user.uid,
+          err,
+          'Falha ao salvar configurações na nuvem.',
         );
       } finally {
         setCloudSyncing(false);
       }
     },
-    [backupWhatsAppSessionToCloud],
+    [backupWhatsAppSessionToCloud, handleCloudWriteError, isQuotaPausedForUser],
   );
 
   const performInitialCloudSync = useCallback(
@@ -202,8 +320,20 @@ export default function App() {
 
         setHasCloudSecret(cloudSecret.hasEncryptedCookie);
         setHasWhatsAppBackup(cloudWaSecret.hasWhatsAppBackup);
+        hasCloudBackupRef.current = cloudWaSecret.hasWhatsAppBackup;
         if (cloudWaSecret.bundleHash) {
           lastBackedUpAuthHashRef.current = cloudWaSecret.bundleHash;
+          if (lastBackedUpAtRef.current === 0) {
+            lastBackedUpAtRef.current = Date.now();
+          }
+        }
+        if (cloudConfig) {
+          lastSyncedConfigRef.current = cloudConfig;
+        }
+
+        for (const post of cloudCustomPosts) {
+          const sig = `${post.title}|${post.rawText}|${post.productUrl}|${post.convertedUrl ?? ''}|${post.imageUrl ?? ''}|${post.scheduleType}|${post.intervalHours ?? ''}|${post.scheduledAt ?? ''}|${post.nextRunAt ?? ''}|${post.status}|${post.lastError ?? ''}|${post.externalMessageId ?? ''}|${post.lastPublishedAt ?? ''}`;
+          syncedCustomPostSignaturesRef.current.set(post.clientId, sig);
         }
 
         const needsAuthRestore = Boolean(
@@ -212,6 +342,8 @@ export default function App() {
         const needsCustomPostsRestore = Boolean(
           cloudCustomPosts.length > 0 && currentSnapshot.customPosts.length === 0,
         );
+
+        let latestSnapshot = currentSnapshot;
 
         if (cloudConfig) {
           const cloudSources =
@@ -285,6 +417,7 @@ export default function App() {
             const hydrated = (await res.json()) as ApiPayload;
             if (res.ok && hydrated.snapshot) {
               setPayload(hydrated);
+              latestSnapshot = hydrated.snapshot;
             }
           } else if (
             cloudSecret.decryptedCookie &&
@@ -303,12 +436,17 @@ export default function App() {
             const hydrated = (await res.json()) as ApiPayload;
             if (res.ok && hydrated.snapshot) {
               setPayload(hydrated);
+              latestSnapshot = hydrated.snapshot;
             }
-          } else if (hasConfiguredServerState(currentSnapshot)) {
-            await saveFullCloudConfig(
-              user.uid,
-              snapshotToCloudConfig(user.uid, currentSnapshot),
-            );
+          } else if (
+            hasConfiguredServerState(currentSnapshot) &&
+            !isQuotaPausedForUser(user.uid)
+          ) {
+            const candidateConfig = snapshotToCloudConfig(user.uid, currentSnapshot);
+            if (!areCloudConfigsEqual(cloudConfig, candidateConfig)) {
+              await saveFullCloudConfig(user.uid, candidateConfig);
+              lastSyncedConfigRef.current = candidateConfig;
+            }
           }
         } else {
           if (needsAuthRestore || needsCustomPostsRestore) {
@@ -326,38 +464,41 @@ export default function App() {
             const hydrated = (await res.json()) as ApiPayload;
             if (res.ok && hydrated.snapshot) {
               setPayload(hydrated);
+              latestSnapshot = hydrated.snapshot;
             }
           }
-          await saveFullCloudConfig(
-            user.uid,
-            snapshotToCloudConfig(user.uid, currentSnapshot),
-          );
+          if (!isQuotaPausedForUser(user.uid)) {
+            const initialConfig = snapshotToCloudConfig(user.uid, latestSnapshot);
+            await saveFullCloudConfig(user.uid, initialConfig);
+            lastSyncedConfigRef.current = initialConfig;
+          }
         }
 
         if (
-          currentSnapshot.mode === 'baileys' &&
-          currentSnapshot.hasPersistedAuth &&
-          currentSnapshot.authRevisionHash &&
-          currentSnapshot.authRevisionHash !== cloudWaSecret.bundleHash
+          latestSnapshot.mode === 'baileys' &&
+          latestSnapshot.hasPersistedAuth &&
+          latestSnapshot.authRevisionHash &&
+          latestSnapshot.authRevisionHash !== cloudWaSecret.bundleHash
         ) {
           await backupWhatsAppSessionToCloud(
             user,
-            currentSnapshot.authRevisionHash,
+            latestSnapshot.authRevisionHash,
+            false,
           );
         }
 
         setLastSyncedAt(new Date().toISOString());
       } catch (err) {
-        setCloudError(
-          err instanceof Error
-            ? err.message
-            : 'Erro ao sincronizar configurações com o Firebase.',
+        handleCloudWriteError(
+          user.uid,
+          err,
+          'Erro ao sincronizar configurações com o Firebase.',
         );
       } finally {
         setCloudSyncing(false);
       }
     },
-    [backupWhatsAppSessionToCloud],
+    [backupWhatsAppSessionToCloud, handleCloudWriteError, isQuotaPausedForUser],
   );
 
   // Automatic bidirectional cloud hydration/backup once user signs in & snapshot loads
@@ -368,7 +509,7 @@ export default function App() {
     void performInitialCloudSync(cloudUser, payload.snapshot);
   }, [authReady, cloudUser, payload?.snapshot, performInitialCloudSync]);
 
-  // Automatic encrypted backup whenever WhatsApp creds rotate while connected
+  // Throttled encrypted backup when WhatsApp creds rotate while connected (min 30m cooldown if backup exists)
   useEffect(() => {
     if (!authReady || !cloudUser || !payload?.snapshot) return;
     const snap = payload.snapshot;
@@ -380,11 +521,7 @@ export default function App() {
     ) {
       return;
     }
-    if (snap.authRevisionHash === lastBackedUpAuthHashRef.current) {
-      return;
-    }
-    lastBackedUpAuthHashRef.current = snap.authRevisionHash;
-    void backupWhatsAppSessionToCloud(cloudUser, snap.authRevisionHash);
+    void backupWhatsAppSessionToCloud(cloudUser, snap.authRevisionHash, false);
   }, [
     authReady,
     cloudUser,
@@ -392,44 +529,97 @@ export default function App() {
     backupWhatsAppSessionToCloud,
   ]);
 
-  // Subscribe to cloud offers & mirror recent local activity into Firestore
+  // Subscribe to cloud offers & seed deduplication map so reloads cause zero redundant writes
   useEffect(() => {
     if (!authReady || !cloudUser) return;
-    const unsub = subscribeCloudOffers(cloudUser.uid, () => {
-      // Keeps real-time listener verified with security-enforced owner query
-    });
+    const unsub = subscribeCloudOffers(
+      cloudUser.uid,
+      (offers) => {
+        cloudOffersReadyRef.current = true;
+        cloudOffersMapRef.current.clear();
+        for (const offer of offers) {
+          cloudOffersMapRef.current.set(offer.messageId, offer);
+          const sig = `${offer.filterStatus}|${offer.publicationStatus ?? ''}|${offer.convertedUrl ?? ''}|${offer.conversionVerified}`;
+          syncedOfferSignaturesRef.current.set(offer.messageId, sig);
+        }
+      },
+      (err) => {
+        if (isFirestoreQuotaExhaustedError(err)) {
+          handleCloudWriteError(cloudUser.uid, err, getFirestoreQuotaMessage());
+        }
+      },
+    );
     return () => unsub();
-  }, [authReady, cloudUser]);
+  }, [authReady, cloudUser, handleCloudWriteError]);
 
   useEffect(() => {
-    if (!authReady || !cloudUser || !payload?.snapshot.mirrorActivity.length) return;
+    if (
+      !authReady ||
+      !cloudUser ||
+      !cloudOffersReadyRef.current ||
+      !payload?.snapshot.mirrorActivity.length ||
+      isQuotaPausedForUser(cloudUser.uid)
+    ) {
+      return;
+    }
     const items = payload.snapshot.mirrorActivity.slice(0, 15);
     for (const item of items) {
+      if (!shouldSyncOfferToCloud(item)) {
+        continue;
+      }
       const sig = `${item.filterStatus}|${item.publicationStatus ?? ''}|${item.convertedUrl ?? ''}|${item.conversionVerified}`;
       if (syncedOfferSignaturesRef.current.get(item.messageId) === sig) {
         continue;
       }
       syncedOfferSignaturesRef.current.set(item.messageId, sig);
-      void syncOfferRecordToCloud(cloudUser.uid, item).catch(() => {
-        // Non-fatal background sync error logged inside handleFirestoreError
+      const knownCloud = cloudOffersMapRef.current.get(item.messageId) ?? null;
+      void syncOfferRecordToCloud(cloudUser.uid, item, knownCloud).catch((err) => {
+        handleCloudWriteError(
+          cloudUser.uid,
+          err,
+          'Falha ao sincronizar histórico de ofertas na nuvem.',
+        );
       });
     }
-  }, [authReady, cloudUser, payload?.snapshot.mirrorActivity]);
+  }, [
+    authReady,
+    cloudUser,
+    payload?.snapshot.mirrorActivity,
+    handleCloudWriteError,
+    isQuotaPausedForUser,
+  ]);
 
   // Mirror custom posts into Firestore whenever created/updated
   useEffect(() => {
-    if (!authReady || !cloudUser || !payload?.snapshot.customPosts.length) return;
+    if (
+      !authReady ||
+      !cloudUser ||
+      !payload?.snapshot.customPosts.length ||
+      isQuotaPausedForUser(cloudUser.uid)
+    ) {
+      return;
+    }
     for (const post of payload.snapshot.customPosts) {
       const sig = `${post.title}|${post.rawText}|${post.productUrl}|${post.convertedUrl ?? ''}|${post.imageUrl ?? ''}|${post.scheduleType}|${post.intervalHours ?? ''}|${post.scheduledAt ?? ''}|${post.nextRunAt ?? ''}|${post.status}|${post.lastError ?? ''}|${post.externalMessageId ?? ''}|${post.lastPublishedAt ?? ''}`;
       if (syncedCustomPostSignaturesRef.current.get(post.clientId) === sig) {
         continue;
       }
       syncedCustomPostSignaturesRef.current.set(post.clientId, sig);
-      void syncCustomPostToCloud(cloudUser.uid, post).catch(() => {
-        // Logged via handleFirestoreError
+      void syncCustomPostToCloud(cloudUser.uid, post).catch((err) => {
+        handleCloudWriteError(
+          cloudUser.uid,
+          err,
+          'Falha ao sincronizar postagens próprias na nuvem.',
+        );
       });
     }
-  }, [authReady, cloudUser, payload?.snapshot.customPosts]);
+  }, [
+    authReady,
+    cloudUser,
+    payload?.snapshot.customPosts,
+    handleCloudWriteError,
+    isQuotaPausedForUser,
+  ]);
 
   useEffect(() => {
     const state = payload?.snapshot.state;
@@ -526,7 +716,7 @@ export default function App() {
 
   const handleManualCloudSync = async () => {
     if (!cloudUser || !payload?.snapshot) return;
-    await pushSnapshotToCloud(cloudUser, payload.snapshot);
+    await pushSnapshotToCloud(cloudUser, payload.snapshot, true);
   };
 
   if (loading && !payload) {

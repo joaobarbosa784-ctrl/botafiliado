@@ -146,9 +146,31 @@ export function CloudSyncCard({
       {cloudError && (
         <div
           role="alert"
-          className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-800"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 space-y-1.5"
         >
-          {cloudError}
+          <p>{cloudError}</p>
+          {(cloudError.toLowerCase().includes('cota') ||
+            cloudError.toLowerCase().includes('quota') ||
+            cloudError.toLowerCase().includes('resource-exhausted')) && (
+            <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px]">
+              <a
+                href="https://console.firebase.google.com/project/cryptic-lightning-jxjsq/firestore/databases/ai-studio-whatsappaffiliat-b07afa16-a1b0-4b36-a8ca-b2bd32ca5a37/data?openUpgradeDialog=true"
+                target="_blank"
+                rel="noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-700"
+              >
+                Abrir banco Firestore no Console Firebase
+              </a>
+              <a
+                href="https://firebase.google.com/pricing#cloud-firestore"
+                target="_blank"
+                rel="noreferrer"
+                className="underline text-amber-900 hover:text-amber-700"
+              >
+                Ver limites do plano Spark (Enterprise)
+              </a>
+            </div>
+          )}
         </div>
       )}
     </section>
