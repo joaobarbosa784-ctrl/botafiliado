@@ -60,6 +60,7 @@ import {
   normalizeGroupMetadata,
   normalizeSourceGroupJids,
 } from './group-utils.ts';
+import { installLibsignalConsoleFilter } from './signal-console-filter.ts';
 import type {
   CapturedGroupMessage,
   ConnectionState,
@@ -997,6 +998,16 @@ export class WhatsAppConnectionService {
         return this.getSnapshot();
       }
 
+      if (!this.deps.createSocket) {
+        installLibsignalConsoleFilter((summary) => {
+          this.logBuffer.push(
+            'debug',
+            'baileys',
+            `Sessão Signal em ressincronização automática (${summary})`,
+          );
+        });
+      }
+
       const baileysLogger = this.createBaileysLogger();
       const cachedGroupMetadata = async (
         jid: string,
@@ -1148,6 +1159,8 @@ export class WhatsAppConnectionService {
             message?: unknown;
             sender?: unknown;
             messageType?: unknown;
+            msgId?: unknown;
+            node?: unknown;
             isSessionRecordError?: unknown;
             reasonNode?: { tag?: unknown; attrs?: { code?: unknown } };
             fullErrorNode?: {
@@ -1201,10 +1214,11 @@ export class WhatsAppConnectionService {
           }
 
           // Strip bulky XML trees, raw Error objects, and error-named booleans
-          // so Pino never prints `fullErrorNode`, `error: {}`, or `isSessionRecordError: false`.
+          // so Pino never prints `fullErrorNode`, `node`, `error: {}`, or `isSessionRecordError: false`.
           if (
             'fullErrorNode' in obj ||
             'reasonNode' in obj ||
+            'node' in obj ||
             'error' in obj ||
             'err' in obj ||
             'isSessionRecordError' in obj
@@ -1212,6 +1226,7 @@ export class WhatsAppConnectionService {
             const rest = { ...obj };
             delete rest.fullErrorNode;
             delete rest.reasonNode;
+            delete rest.node;
             delete rest.isSessionRecordError;
             if ('error' in rest) {
               delete rest.error;
@@ -1245,9 +1260,15 @@ export class WhatsAppConnectionService {
         lowerText.includes('failed to process sender key distribution message') ||
         lowerText.includes('failed to decrypt event response') ||
         lowerText.includes('failed to decrypt poll vote');
+      const isScheduledPhoneRetryWarn =
+        lowerText.includes('failed to send scheduled phone request') ||
+        lowerText.includes('failed to check session recreation');
       const isRecoverableTransportError =
         isStreamErrorEvent ||
         isSignalDecryptRetryEvent ||
+        lowerText.includes('error in handling message') ||
+        lowerText.includes('failed to send retry') ||
+        lowerText.includes('failed to ack message') ||
         lowerText.includes('connection errored') ||
         lowerText.includes('websocket error') ||
         lowerText.includes('error in sending message') ||
@@ -1262,6 +1283,7 @@ export class WhatsAppConnectionService {
         messageTypeInfo,
         isStreamErrorEvent,
         isSignalDecryptRetryEvent,
+        isScheduledPhoneRetryWarn,
         isRecoverableTransportError,
         sanitizedArgs,
       };
@@ -1278,14 +1300,21 @@ export class WhatsAppConnectionService {
           if (prop === 'warn') {
             return (...args: unknown[]) => {
               const ctx = parseBaileysErrorContext(args);
+              if (ctx.isScheduledPhoneRetryWarn) {
+                const debugMsg = ctx.errDetail
+                  ? `Reenvio agendado de placeholder adiado (${ctx.errDetail}).`
+                  : 'Reenvio agendado de placeholder adiado durante reconexão.';
+                if (typeof obj.debug === 'function') {
+                  return obj.debug({ reason: ctx.errDetail ?? 'placeholder-retry' }, debugMsg);
+                }
+                return;
+              }
               if (ctx.textMsg) {
                 emitToBuffer('warn', ctx.textMsg);
               }
               return (obj.warn as (...a: unknown[]) => void).apply(
                 obj,
-                ctx.isStreamErrorEvent || ctx.isSignalDecryptRetryEvent
-                  ? ctx.sanitizedArgs
-                  : args,
+                ctx.sanitizedArgs.length > 0 ? ctx.sanitizedArgs : args,
               );
             };
           }
